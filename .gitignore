@@ -1,0 +1,33 @@
+# Competition dataset (large binaries, game assets, wheels, debs)
+data/
+
+# Generated artifacts, runs, logs, and caches
+dist/
+runs/
+checkpoints/
+results/
+*.log
+*.webm
+*.mp4
+*.tar
+*.tar.gz
+*.tar.zst
+
+# Python & tooling
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.venv/
+venv/
+env/
+.ipynb_checkpoints/
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

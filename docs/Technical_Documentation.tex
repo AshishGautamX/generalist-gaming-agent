@@ -1,0 +1,303 @@
+﻿\documentclass[10pt,a4paper]{article}
+
+\usepackage[margin=0.68in,top=0.70in,bottom=0.68in]{geometry}
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{mathptmx} % Times New Roman typography
+\usepackage[scaled=0.88]{helvet}
+\usepackage{courier}
+\usepackage{microtype}
+\usepackage{xcolor}
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{array}
+\usepackage{ragged2e}
+\usepackage{float}
+\usepackage{needspace}
+\usepackage{enumitem}
+\usepackage{fancyhdr}
+\usepackage{titlesec}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,fit,backgrounds}
+\usepackage[hidelinks]{hyperref}
+
+% Minimal light-box / dark-ink monochrome palette
+\definecolor{Ink}{HTML}{111418}
+\definecolor{Muted}{HTML}{333840}
+\definecolor{RuleDark}{HTML}{4A5058}
+\definecolor{LightTier}{HTML}{E6E8EC}
+\definecolor{LightNode}{HTML}{FFFFFF}
+\definecolor{LightCtrl}{HTML}{F2F4F7}
+\definecolor{FillGroup}{HTML}{F8F9FA}
+\definecolor{SubText}{HTML}{2E343D}
+
+\color{Ink}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{3.5pt}
+
+% Headers & Footers
+\pagestyle{fancy}
+\fancyhf{}
+\fancyhead[L]{\small\color{Muted}\textbf{Generalist Gaming Agent (Kaggle)} --- Technical Documentation}
+\fancyhead[R]{\small\color{Muted}Ashish Gautam (\texttt{ashishgx})}
+\fancyfoot[C]{\small\color{Muted}Page \thepage}
+\renewcommand{\headrulewidth}{0.4pt}
+\renewcommand{\footrulewidth}{0pt}
+
+% Minimal section styling
+\titleformat{\section}{\large\bfseries\color{Ink}}{\thesection.}{0.55em}{}[\vspace{-3pt}\textcolor{RuleDark}{\rule{\linewidth}{0.7pt}}]
+\titleformat{\subsection}{\normalsize\bfseries\color{Ink}}{\thesubsection}{0.5em}{}
+\titlespacing*{\section}{0pt}{9pt}{3.5pt}
+\titlespacing*{\subsection}{0pt}{6.5pt}{2pt}
+
+\setlist[itemize]{leftmargin=1.35em,itemsep=1pt,topsep=1pt}
+\setlist[enumerate]{leftmargin=1.45em,itemsep=1pt,topsep=1pt}
+
+\begin{document}
+
+% Header & Candidate Metadata
+{\Large\bfseries Generalist Gaming Agent: Technical Documentation}\\[2pt]
+{\small\color{Muted} Dual-Tier Vision-Language Planning and Closed-Loop Pixel Control for Real-Time Browser Games}
+\vspace{4pt}
+\hrule height 0.9pt
+\vspace{4.5pt}
+
+\noindent\begingroup
+\small
+\renewcommand{\arraystretch}{1.14}
+\begin{tabularx}{\linewidth}{@{}>{\bfseries}l >{\RaggedRight\arraybackslash}p{4.6cm} >{\bfseries}l >{\RaggedRight\arraybackslash}X@{}}
+Author: & Ashish Gautam & Kaggle Profile: & \texttt{ashish gautam}\;(\texttt{ashishgx}) \\
+Competition: & Generalist Gaming Agent (GARC) & Public LB Score: & \textbf{0.381} (\texttt{ver3.0}) \\
+Progression: & \multicolumn{3}{@{}>{\RaggedRight\arraybackslash}l@{}}{\texttt{ver1.0} (\textbf{0.366}) $\rightarrow$ \texttt{ver2.0} (\textbf{0.379}) $\rightarrow$ \texttt{ver3.0} (\textbf{0.381})} \\
+\end{tabularx}
+\endgroup
+\vspace{4pt}
+\hrule height 0.5pt
+
+\section{Problem Overview and Competition Constraints}
+The Kaggle \textbf{Generalist Gaming Agent (GGA)} competition tests whether a single offline agent can play \textbf{32 browser games across 10 genres} (action, racing, shooters, platformers, puzzles, clickers, tower defense, and roguelikes) for 10 game-minutes per episode.
+
+\begin{itemize}
+    \item \textbf{Unseen Games (Zero-Shot Play):} Only 4 sample games (\texttt{asteroid\_capitalist}, \texttt{blarglike}, \texttt{cavebots}, \texttt{off\_line}) are provided for local development. The remaining \textbf{28 evaluation games}---including all 16 Private Leaderboard games---are hidden. At test time, the agent receives only raw screenshots and a short text note describing the goal and controls.
+    \item \textbf{Non-Stop 20\,fps Clock:} Games run in lockstep at \textbf{20\,fps} with decision points every \textbf{4 frames (200\,ms)}. The game never pauses while the model thinks; if inference takes 400\,ms, two decision ticks pass before the action takes effect.
+    \item \textbf{Browser Action Space:} All games share 11 browser input tools: \texttt{click}, \texttt{move}, \texttt{drag}, \texttt{scroll}, \texttt{press\_key}, \texttt{hold\_keys}, \texttt{key\_down}, \texttt{key\_up}, \texttt{wait}, \texttt{skip}, and multi-step timed \texttt{sequence} programs (up to 200 steps).
+    \item \textbf{Offline Hardware Limits:} Runs on a single NVIDIA RTX Pro 6000 (96\,GB VRAM) with internet disabled, a $\le 15$\,min startup limit, a $\le 90$\,s per-step timeout, and a $\le 9$\,h total runtime limit across all games.
+\end{itemize}
+
+\section{Solution Architecture}
+A model that takes several seconds to reason cannot dodge bullets at 20\,fps, while a fast reflex model cannot figure out puzzle rules or upgrade menus on its own. Our agent solves this by running \textbf{three speed tiers in parallel}: (1) a slow \textbf{Async Thinking Coach} in the background that learns rules, plans tactics, and writes Python code; (2) a \textbf{Fast VLM Actor} ($\sim$0.25\,s) that follows the Coach's plan; and (3) a zero-latency \textbf{Closed-Loop Pixel Controller} (\texttt{control(s)}) for fast arcade action.
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[
+    >=Stealth,
+    every node/.style={font=\footnotesize},
+    tierbox/.style={rectangle,rounded corners=1.5pt,draw=Ink,fill=LightTier,text=Ink,line width=0.8pt,align=center,minimum height=0.75cm,inner sep=4.2pt},
+    sysbox/.style={rectangle,rounded corners=1.5pt,draw=Ink,fill=LightNode,text=Ink,line width=0.7pt,align=center,minimum height=0.73cm,inner sep=4.2pt},
+    ctrlbox/.style={rectangle,rounded corners=1.5pt,draw=Ink,fill=LightCtrl,text=Ink,line width=0.7pt,align=center,minimum height=0.73cm,inner sep=4.2pt},
+    arr/.style={-{Stealth[length=2.0mm,width=1.45mm]},line width=0.75pt,draw=Ink},
+    darr/.style={-{Stealth[length=2.0mm,width=1.45mm]},line width=0.7pt,dashed,draw=Muted},
+    lbl/.style={font=\scriptsize\bfseries\color{Ink},inner sep=1.5pt}
+]
+% Tier 1: Environment & Routing (centered at x = 0.2)
+\node[tierbox,text width=5.6cm] (harness) at (0.2, 0.0) {\textbf{Playwright Lockstep Harness}\\{\scriptsize\color{SubText} 20\,fps stream, 200\,ms decision grid}};
+\node[tierbox,text width=4.8cm] (router) at (0.2, -1.32) {\textbf{Agent Router} (\texttt{router.py})\\{\scriptsize\color{SubText} Sample ID vs.\ unseen game dispatch}};
+
+% Tier 2: Specialist vs Generalist StartStep
+\node[sysbox,text width=3.1cm] (solvers) at (-6.0, -2.92) {\textbf{Sample Pixel Solvers}\\{\scriptsize\color{SubText} 4 sample games (\texttt{src/solvers/})}};
+\node[sysbox,text width=4.8cm] (startstep) at (2.4, -2.92) {\textbf{StartStepAgent} (\texttt{start\_step.py})\\{\scriptsize\color{SubText} Opening click \& learned game-over escape}};
+
+% Tier 3: Perception & Tracking
+\node[sysbox,text width=5.4cm] (perc) at (2.4, -4.30) {\textbf{Perception \& Visual Tracking}\\{\scriptsize\color{SubText} Margin crop, 0--999 grid, \texttt{CtlTracker}}};
+
+% Tier 4: Dual-Tier Reasoning + Specialized Executors
+\node[sysbox,text width=3.35cm] (coach) at (-2.60, -6.02) {\textbf{Async Thinking Coach}\\{\scriptsize\color{SubText} Qwen3.8-Flash-Next (\texttt{COACH\_THINK=2400})}};
+\node[sysbox,text width=2.95cm] (actor) at (2.4, -6.02) {\textbf{Fast VLM Actor}\\{\scriptsize\color{SubText} $\sim$0.25\,s greedy DSL output}};
+\node[ctrlbox,text width=2.65cm] (tile) at (5.85, -6.02) {\textbf{2048 / Turn Mode}\\{\scriptsize\color{SubText} Expectimax / settle}};
+
+% Tier 5: Synthesis, Verification & Closed-Loop Runtime
+\node[ctrlbox,text width=3.35cm] (sandbox) at (-2.60, -7.40) {\textbf{AST Sandbox \& Trial}\\{\scriptsize\color{SubText} \texttt{ctl\_compile} + \texttt{ctl\_trial}}};
+\node[ctrlbox,text width=3.35cm] (ctl) at (-2.60, -8.78) {\textbf{Closed-Loop Controller}\\{\scriptsize\color{SubText} 200\,ms pixel \texttt{control(s)}}};
+
+% Subtle background grouping for Unseen Generalist Core
+\coordinate (corebot) at ([yshift=-14pt]ctl.south);
+\begin{scope}[on background layer]
+    \node[draw=RuleDark,dashed,line width=0.65pt,fill=FillGroup,rounded corners=2pt,inner sep=7pt,fit=(coach)(sandbox)(ctl)(actor)(tile)(corebot)] (coregrp) {};
+    \node[anchor=south,font=\scriptsize\bfseries\color{Muted}] at (4.12, -9.65) {Generalist Policy Core};
+\end{scope}
+
+% Tier 6: Action Compilation (centered over ctl, actor, tile)
+\node[tierbox,text width=9.8cm] (compiler) at (1.65, -10.58) {\textbf{DSL $\rightarrow$ 20\,fps Frame-Aligned Sequence Compiler} (\texttt{actions.py})\\{\scriptsize\color{SubText} 1.5\,s commit window, chord repair, anti-\texttt{noop}, reload recovery}};
+
+% Orthogonal Connections (strictly non-crossing, zero label overlap)
+\draw[arr] (harness.south) -- node[right,xshift=3pt,lbl]{Observation} (router.north);
+
+% Router orthogonal T-split
+\coordinate (rsplit) at (0.2, -2.08);
+\draw[line width=0.75pt,draw=Ink] (router.south) -- (rsplit);
+\draw[arr] (rsplit) -| node[above,pos=0.37,yshift=1.5pt,lbl]{Known sample} (solvers.north);
+\draw[arr] (rsplit) -| node[right,pos=0.75,xshift=3pt,lbl]{Unseen game} (startstep.north);
+
+\draw[arr] (startstep.south) -- (perc.north);
+
+% Perception T-split to Actor (straight), Coach (left), Tile (right)
+\coordinate (psplit) at (2.4, -5.16);
+\draw[arr] (perc.south) -- (actor.north);
+\node[left,xshift=-3pt,lbl] at (2.4, -4.90) {200\,ms pixels};
+\draw[darr] (psplit) -| node[above,pos=0.33,yshift=1pt,lbl]{6--15\,s diff} (coach.north);
+\draw[arr] (psplit) -| node[above,pos=0.26,yshift=1pt,lbl]{Grid / quiet} (tile.north);
+
+% Coach -> Actor horizontal guidance + Coach -> Sandbox -> Controller
+\draw[darr] (coach.east) -- node[above,yshift=2pt,lbl]{\texttt{PLAN}/\texttt{ACT}} (actor.west);
+\draw[darr] (coach.south) -- node[right,xshift=3pt,lbl]{\texttt{control(s)}} (sandbox.north);
+\draw[arr] (sandbox.south) -- node[right,xshift=3pt,lbl]{Verified} (ctl.north);
+
+% Execution outputs into Compiler (vertical drops + left solvers rail)
+\draw[arr] (solvers.south) |- node[above,pos=0.78,yshift=1pt,lbl]{Direct actions} (compiler.west);
+\draw[arr] (ctl.south) -- (ctl.south |- compiler.north);
+\draw[arr] (actor.south) -- (actor.south |- compiler.north);
+\draw[arr] (tile.south) -- (tile.south |- compiler.north);
+
+% Feedback rail from Compiler back to Harness along far right
+\coordinate (retR) at (7.80, -10.58);
+\draw[arr] (compiler.east) -- (retR) |- node[above,pos=0.75,yshift=1pt,lbl]{Action / \texttt{skip}} (harness.east);
+\end{tikzpicture}
+\end{figure}
+
+\newpage
+\section{Code Structure}
+All source code is organized into small, focused Python modules under \texttt{src/}, tested locally with \texttt{pytest}, and packed into a single offline submission notebook (\texttt{dist/gga\_submission.ipynb}) by a deterministic build script:
+
+\begin{table}[H]
+\centering
+\footnotesize
+\renewcommand{\arraystretch}{1.08}
+\begin{tabularx}{\linewidth}{@{}l >{\RaggedRight\arraybackslash}X@{}}
+\toprule
+\textbf{Module / File} & \textbf{Responsibility} \\
+\midrule
+\texttt{agent.py} & Competition entrypoint that exposes the \texttt{Agent} class to the Kaggle evaluation server. \\
+\texttt{src/config.py} & Central configuration: offline dataset paths, server parameters, \texttt{COACH\_TEMP=0.32}, \texttt{COACH\_THINK=2400}. \\
+\texttt{src/backends/sglang\_server.py} & Starts the offline SGLang server, links the draft model, restores precompiled GPU kernels, and warms up vision shapes. \\
+\texttt{src/backends/flashnext.py} & HTTP inference client, multi-turn \texttt{CoachConvo} memory manager, and non-blocking \texttt{BackendManager}. \\
+\texttt{src/backends/mock.py} & Lightweight mock model backend so tests and browser smoke runs work locally without a 96\,GB GPU. \\
+\texttt{src/perception/crop.py} & Crops empty borders around the game canvas, overlays a 0--999 coordinate grid, and draws debug boxes. \\
+\texttt{src/perception/scene.py} & Computes fast \texttt{96$\times$60} color thumbnails (\texttt{Scene}) to recognize repeated title or Game-Over screens. \\
+\texttt{src/perception/controller\_vision.py} & Tracks color blobs, moving objects, player position (\texttt{CtlTracker}), bullets, and road lanes in NumPy. \\
+\texttt{src/controller/sandbox.py} & Checks Coach-written Python via an AST whitelist, enforces a 20k-line trace cap, and dry-runs it (\texttt{ctl\_trial}). \\
+\texttt{src/controller/runtime.py} & Runs the active \texttt{control(s)} function every 200\,ms and stops it if it lags, crashes, or freezes the screen. \\
+\texttt{src/controller/tile2048.py} & Reads 2048 boards directly from pixels and picks moves using a cached 2-ply Expectimax search. \\
+\texttt{src/agent/actions.py} & Parses short text commands (\texttt{parse\_program}), fixes key typos, and compiles 20\,fps \texttt{sequence} actions. \\
+\texttt{src/agent/coach.py}, \texttt{prompts.py} & Runs the single background Coach thread, holds Actor/Coach prompts, and defines fallback \texttt{UNSTICK} probes. \\
+\texttt{src/agent/generalist.py} & Main \texttt{QwenAgent} loop: coordinates Actor, Coach, Controller, commit windows, and anti-\texttt{noop} recovery. \\
+\texttt{src/agent/start\_step.py}, \texttt{router.py} & Handles opening clicks, blank-screen page reloads, instant Game-Over escape, and sample-game routing. \\
+\texttt{src/solvers/*.py} & Fast NumPy/PIL pixel solvers for the 4 known sample games (\texttt{asteroid\_capitalist}, \texttt{blarglike}, \texttt{cavebots}, \texttt{off\_line}). \\
+\texttt{scripts/build\_kaggle\_notebook.py} & Packs all 31 files plus RTX Pro 6000 accelerator metadata into \texttt{dist/gga\_submission.ipynb}. \\
+\texttt{scripts/record\_demo.py}, \texttt{tests/} & Records Playwright gameplay videos and runs 19 automated unit and integration tests. \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\section{Tools and Models Used}
+\subsection{Models and Runtime Stack}
+\begin{itemize}
+    \item \textbf{Vision-Language Model:} \texttt{Qwen3.8-Flash-Next} (125B Mixture-of-Experts with only \textbf{6B active parameters} per token, quantized to 4-bit Intel AutoRound \texttt{W4A16}), paired with \texttt{albucino-qwen3-8-flash-next-drafter} (\texttt{INT4} Multi-Token Prediction drafter, \texttt{SPEC\_STEPS=3}).
+    \item \textbf{Inference Server:} Offline Pennyroyal \texttt{SGLang} (v2.5.3) using \texttt{flashinfer}, \texttt{fp8\_e4m3} KV cache (\texttt{64K} context, \texttt{MEMFRAC=0.94}), \texttt{extra\_buffer} Mamba radix prefix caching, and CUDA graphs (\texttt{MAXREQ=2}).
+    \item \textbf{Browser Harness:} \texttt{Playwright 1.60.0} driving headless Chromium on \texttt{Xvfb} via the Kaggle \texttt{gga} API 1.3 gateway.
+\end{itemize}
+
+\subsection{Hardware and Latency Budget Justification}
+\begin{itemize}
+    \item \textbf{Large-Model Reasoning at Small-Model Speed:} A dense 70B+ VLM is too slow for a 200\,ms game loop, whereas small 7B dense models struggle to infer unfamiliar game rules and write reliable Python code. Because \texttt{Qwen3.8-Flash-Next} activates only 6B of its 125B parameters per token---and 3-step MTP speculative decoding speeds up token generation 2--3$\times$---greedy Actor calls finish in $\sim$0.25\,s while still sharing weights with a strong reasoning Coach.
+    \item \textbf{Two-Slot Non-Blocking Concurrency (\texttt{MAXREQ=2}):} SGLang serves up to 2 requests at once, and the Coach pool (\texttt{BackgroundCoach}) uses a single worker thread (\texttt{max\_workers=1}). At most one long Coach thinking request (\texttt{COACH\_THINK=2400} tokens) can run at any moment, guaranteeing that the second GPU slot always remains open for real-time Actor queries.
+    \item \textbf{Fast Cold Start \& Bounded Memory:} Restoring precompiled SM120 Blackwell kernels (\texttt{dot\_tilelang}) and pre-warming four common vision resolutions (\texttt{1024x640}, \texttt{1024x576}, \texttt{1024x768}, \texttt{768x768}) keeps server startup well below the 15-minute cap. During long 10-minute games, \texttt{CoachConvo} trims older image turns once context reaches \texttt{44,000} tokens (\texttt{CONVO\_TRIM\_AT}), keeping the last 3 turn pairs plus a compact text journal so VRAM never overflows.
+\end{itemize}
+
+\newpage
+\section{Agent Design and Orchestration Workflow}
+\subsection{Per-Step Decision Priority (200\,ms Grid)}
+At every 200\,ms observation, the agent evaluates tiers in strict priority order so fast, reliable actions always take precedence over slower model calls:
+\begin{enumerate}
+    \item \textbf{Sample Routing \& Zero-Latency Guards (\texttt{router.py}, \texttt{start\_step.py}):} The 4 known sample IDs route directly to \texttt{src/solvers/}. All unseen games pass through \texttt{StartStepAgent}, which reloads blank/crashed pages, sends an initial focus click, and checks \texttt{96$\times$60} scene signatures---replaying a previously successful Game-Over escape action in \textbf{0\,ms} whenever the same retry screen reappears.
+    \item \textbf{Pixel 2048 Solver (\texttt{tile2048.py}):} If the game title or Coach notes identify a 2048 board and pixel parsing succeeds, the cached 2-ply Expectimax solver returns the best arrow tap immediately without calling the VLM.
+    \item \textbf{Non-Blocking Coach Poll \& Trigger (\texttt{coach.py}):} The agent checks whether an in-flight Coach reply has finished (discarding stale replies older than \texttt{75\,s} or from a previous game) and launches a new background Coach turn every \texttt{6--12\,s}, after a major scene change ($>22\%$ pixel delta), or when the screen freezes for 3+ replies.
+    \item \textbf{Active Python Controller (\texttt{runtime.py}):} If a verified \texttt{control(s)} function is active, it runs directly on the cropped NumPy frame in $<180$\,ms and outputs the next command with zero VLM latency.
+    \item \textbf{Turn-Based Mode (\texttt{MODE: turns}):} In quiet puzzle, card, or grid games where nothing moves without player input (verified across 5+ idle intervals), the Actor stays silent; only the Coach's deliberate \texttt{ACT} move runs once, followed by \texttt{skip} until animations settle.
+    \item \textbf{Screen-Verified Menu \texttt{ACT} \& 1.5\,s Commit Window:} In live games, if the Coach detected a title/pause/retry menu (or stalled screen) and the screen signature still matches, its \texttt{ACT} line executes immediately. Next, if a timed sequence from an earlier step is still running (up to \texttt{1.5\,s}, or \texttt{2.5\,s} for drags), the agent replies \texttt{skip} so combos finish cleanly.
+    \item \textbf{Fast VLM Actor \& Anti-\texttt{noop} Fallback (\texttt{generalist.py}):} Otherwise, the greedy Actor reads the cropped, 0--999 gridded screenshot plus the Coach's latest \texttt{NOTES} and emits one DSL line. If that exact command already produced zero screen change on the current screen (\texttt{noop} table), or if the game stays frozen for 6+ steps, the agent overrides it with an untested \texttt{UNSTICK} key or click probe (prioritizing keys named in the game's controls text).
+\end{enumerate}
+
+\subsection{Coach-to-Actor Communication Protocol and DSL Compilation}
+Instead of emitting verbose JSON tool calls token-by-token, both VLM tiers communicate through a compact plain-text protocol that \texttt{Compiler} (\texttt{actions.py}) translates into 20\,fps frame-aligned browser events:
+
+\vspace{2pt}
+\noindent\fcolorbox{RuleDark}{FillGroup}{%
+\parbox{\dimexpr\linewidth-2\fboxsep-2\fboxrule}{%
+\scriptsize\ttfamily
+\textbf{[1] Async Coach Reply (parsed by markdown-tolerant regex every 6--12 s):}\\
+SCREEN: Arena wave 3; white player ship at (500,520), red drones approaching from left.\\
+SCORE: 420 \quad|\quad MODE: live\\
+LEARNED: WASD moves ship; holding left mouse aims and fires toward cursor; touching red drones loses 1 HP.\\
+PLAN: Kite away from nearest red drone while holding Mouse fire on its center; grab green health drops.\\
+ACT: hold d+Mouse 340 480 400\\
+CODE: \textasciigrave\textasciigrave\textasciigrave python\\
+def control(s):\\
+\hspace*{1.4em}p = s.me() or s.nearest(s.find((240,240,240)), 500, 500)\\
+\hspace*{1.4em}foes = [f for f in s.find((200,40,40), tol=50) if not f.static]\\
+\hspace*{1.4em}if not p or not foes: return "hold Mouse 500 500"\\
+\hspace*{1.4em}f = s.nearest(foes, p.x, p.y); away = "a" if f.x > p.x else "d"\\
+\hspace*{1.4em}return f"hold \{away\}+Mouse \{f.x\} \{f.y\}"\\
+\textasciigrave\textasciigrave\textasciigrave\\[3pt]
+\textbf{[2] Fast Actor / Controller 1-Line DSL} $\rightarrow$ \textbf{[3] Compiled 20 fps \texttt{gga} Sequence (50 ms frame grid):}\\
+"hold ArrowRight 400; tap Space" $\rightarrow$ sequence([key\_down(ArrowRight), wait(400ms), press\_key(Space), key\_up(ArrowRight)])
+}}
+\vspace{2pt}
+
+\subsection{Sandboxed Code Synthesis and Controller Fallback}
+To prevent crashes or infinite loops, every Coach-written \texttt{control(s)} program must pass three safety gates:
+\begin{itemize}
+    \item \textbf{Static AST Whitelist (\texttt{sandbox.py}):} Rejects \texttt{import}, \texttt{while}, \texttt{async}/\texttt{yield}, \texttt{\_\_dunder\_\_} access, and unsafe builtins (\texttt{eval}, \texttt{exec}, \texttt{open}, \texttt{getattr}). Calls run under a \texttt{sys.settrace} hook capped at \textbf{20,000 lines}.
+    \item \textbf{Historical Frame Dry-Run (\texttt{ctl\_trial}):} Before going live, the compiled function is tested against buffered recent frames. It is rejected---with the exact error fed back to the Coach---if it crashes, returns invalid DSL syntax, or outputs the exact same static action on every frame while pixels are changing.
+    \item \textbf{Live Runtime Demotion (\texttt{runtime.py}):} During play, the controller is automatically paused or dropped back to the VLM Actor if any call takes $>180$\,ms (\texttt{CTL\_SLOW\_S}), raises \texttt{3} errors (\texttt{CTL\_MAX\_ERR}), leaves the screen motionless for \texttt{12} ticks (\texttt{CTL\_STILL}), goes \texttt{110\,s} without Coach renewal (\texttt{CTL\_MAX\_S}), or encounters a $>22\%$ scene change (such as a level menu or Game Over).
+\end{itemize}
+
+\newpage
+\section{Key Design Decisions, Development, and Evaluation}
+\subsection{Key Design Decisions}
+\begin{enumerate}
+    \item \textbf{1.5\,s Commit Window (\texttt{COMMIT\_MAX\_S=1.5}):} Early single-step agents constantly interrupted their own movement holds, drags, and multi-click combos 200\,ms later. Returning \texttt{skip} while a timed sequence finishes lets multi-step maneuvers complete cleanly.
+    \item \textbf{Next-Tick Input Attribution:} Because an action returned at tick $t$ only starts executing at tick $t+1$, screen changes measured at tick $t+1$ belong to the \emph{previous} command. Fixing this off-by-one attribution stopped working moves from being falsely blacklisted in the per-screen \texttt{noop} table.
+    \item \textbf{Margin Cropping with 3-Frame Hysteresis \& Conditional Debug Overlays:} Cropping flat black/colored borders enlarges small sprites and saves vision tokens, while requiring 3 consecutive full-frame readings before disabling the crop prevents 1-frame flash transitions from resetting coordinates. Colored bounding boxes (\texttt{ME}, \texttt{F1}, \texttt{T}, \texttt{P/M}) are drawn onto the Coach screenshot \emph{only} when a controller stalls or misses targets, keeping normal screenshots clean.
+    \item \textbf{20\,fps Frame-Aligned Chained Clicks:} Browser Canvas and DOM buttons often ignore sub-frame click bursts. Aligning chained clicks to discrete 50\,ms frame ticks (\texttt{50\,ms} pointer hover + \texttt{90\,ms} mouse-down hold) made shop purchases and menu clicks reliable in \texttt{ver3.0}.
+\end{enumerate}
+
+\subsection{Development and Evaluation}
+Because Kaggle hides the score readers (\texttt{data/gga/readers/\_\_init\_\_.py}) and all 28 evaluation games, every iteration followed a strict two-stage check before spending Kaggle GPU quota:
+\begin{itemize}
+    \item \textbf{Stage 1 --- Automated Local Suite:} \textbf{19/19 \texttt{pytest} tests pass} (\texttt{3.59\,s}), covering \texttt{gga.protocol.\allowbreak validate} schema compliance, 20\,fps \texttt{gga.inputs.\allowbreak schedule} timing, AST sandbox escapes, forgiving \texttt{CtlState} helper arguments, learned Game-Over escape, and offline notebook unpacking.
+    \item \textbf{Stage 2 --- Live Headless Browser Smoke \& Demo Runs:} End-to-end Playwright + Chromium episodes across all 4 sample games completed \textbf{103--104 decision steps} per game with \textbf{0 refused actions} and \textbf{0 dropped frames} (\texttt{runs/demo\_videos/demo\_summary.json}).
+\end{itemize}
+
+\begin{table}[H]
+\centering
+\footnotesize
+\renewcommand{\arraystretch}{1.16}
+\begin{tabularx}{\linewidth}{@{}l c >{\RaggedRight\arraybackslash}X@{}}
+\toprule
+\textbf{Version} & \textbf{Public Score} & \textbf{Changes Tested \& Outcome} \\
+\midrule
+\texttt{ver1.0} & \textbf{0.366} & Extracted monolithic v21 notebook into 31 modular files under \texttt{src/} with automated notebook building; verified baseline parity on the Kaggle RTX Pro 6000. \\
+\texttt{ver2.0} & \textbf{0.379} & Lowered Coach temperature (\texttt{0.6 $\rightarrow$ 0.25}) for steadier code synthesis, reduced controller replan churn (\texttt{6\,s $\rightarrow$ 12\,s}) and raised slow-call tolerance (\texttt{120\,ms $\rightarrow$ 180\,ms}), enabled live Coach menu \texttt{ACT}, and required 5 quiet intervals before entering keyboard turn mode. \\
+\texttt{ver3.0} & \textbf{0.381} & Added markdown-tolerant Coach field parsing, screen-verified menu/stall \texttt{ACT} execution, 0\,ms learned Game-Over escape in \texttt{StartStepAgent}, 20\,fps frame-aligned chained clicks (\texttt{50\,ms}/\texttt{90\,ms}), controls-aware anti-\texttt{noop} probes, forgiving \texttt{CtlState} signatures, and 3-frame crop hysteresis (\texttt{COACH\_TEMP=0.32}, \texttt{COACH\_THINK=2400}). \\
+\bottomrule
+\end{tabularx}
+\end{table}
+
+\subsection{Limitations and Future Work}
+\begin{itemize}
+    \item \textbf{Single-Run Variance:} Each Kaggle version reflects one full evaluation pass across stochastic games (\texttt{0.366} $\rightarrow$ \texttt{0.379} $\rightarrow$ \texttt{0.381}), so small score differences include run-to-run noise and cannot be isolated per genre without local score readers.
+    \item \textbf{Fast Arcade Failure Mode:} When a fast real-time game uses textured sprites or irregular camera motion that causes the Coach's \texttt{control(s)} candidate to fail \texttt{ctl\_trial}, gameplay falls back to the $\sim$0.25\,s VLM Actor, which is playable but suboptimal for tight bullet dodging.
+    \item \textbf{Planned Next Improvements:} Add structured per-game telemetry summaries to notebook logs to pinpoint which genres reject controllers most often, run multi-seed Kaggle checks on top candidates, and provide pre-tested controller templates (shooter kiting, lane steering, paddle tracking) in the Coach prompt.
+\end{itemize}
+
+\end{document}
